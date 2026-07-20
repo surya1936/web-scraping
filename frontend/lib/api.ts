@@ -36,7 +36,11 @@ export class APIError extends Error {
   }
 }
 
-const API_BASE = "http://localhost:8000/api/v1";
+// Relative path: hits this Next.js app's own server-side proxy route
+// (app/api/v1/[...path]/route.ts), which forwards to the backend and
+// attaches the API key server-side. Never call the backend directly
+// from the browser.
+const API_BASE = "/api/v1";
 async function fetchAPI<T>(
   endpoint: string,
   options: RequestInit = {}

@@ -29,14 +29,21 @@ RUN apt-get update && apt-get install -y \
     libcairo2 \
     libasound2 \
     libatspi2.0-0 \
+    fonts-liberation \
+    fonts-unifont \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Install Playwright chromium + its own deps
-RUN playwright install --with-deps chromium
+# Install the Chromium browser binary only. --with-deps is intentionally not
+# used: it shells out to apt-get with a package list Playwright hardcodes per
+# release, which drifts out of sync with the base image's package names over
+# time (e.g. Debian renamed ttf-unifont -> fonts-unifont) and breaks the
+# build. The OS-level shared libraries Chromium actually needs at runtime are
+# already installed explicitly above.
+RUN playwright install chromium
 
 # Create non-root user
 RUN useradd -m -u 1000 appuser && \

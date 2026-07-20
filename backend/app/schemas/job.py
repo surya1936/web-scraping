@@ -7,6 +7,10 @@ from app.models.job import JobStatus
 
 class JobCreate(BaseModel):
     url: HttpUrl
+    # Optional: POST the result here on completion (in addition to polling,
+    # which always remains available). See API_INTEGRATION_GUIDE.md for the
+    # payload shape and signature verification.
+    callback_url: Optional[HttpUrl] = None
 
 
 class JobResponse(BaseModel):

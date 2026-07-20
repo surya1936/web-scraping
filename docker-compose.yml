@@ -43,6 +43,11 @@ services:
       LOG_LEVEL: INFO
       OUTPUT_DIR: /outputs
       WORKER_CONCURRENCY: 5
+      APP_ENV: development
+      API_CLIENTS: ${API_CLIENTS:-}
+      API_KEY: ${API_KEY:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      RATE_LIMIT_CREATE_JOB: ${RATE_LIMIT_CREATE_JOB:-10/minute}
     volumes:
       - ./outputs:/outputs
     ports:
@@ -72,6 +77,11 @@ services:
       LOG_LEVEL: INFO
       OUTPUT_DIR: /outputs
       WORKER_CONCURRENCY: 5
+      APP_ENV: development
+      API_CLIENTS: ${API_CLIENTS:-}
+      API_KEY: ${API_KEY:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      RATE_LIMIT_CREATE_JOB: ${RATE_LIMIT_CREATE_JOB:-10/minute}
     volumes:
       - ./outputs:/outputs
     depends_on:
@@ -88,7 +98,8 @@ services:
       dockerfile: Dockerfile
     container_name: scraper_frontend
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+      INTERNAL_API_URL: http://api:8000
+      API_KEY: ${API_KEY:-}
     ports:
       - "3000:3000"
     depends_on:

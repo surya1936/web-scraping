@@ -4,27 +4,9 @@ const nextConfig = {
   swcMinify: true,
   output: 'standalone',
 
-  async rewrites() {
-    return [
-      {
-        source: '/api/v1/:path*',
-        destination: `${process.env.INTERNAL_API_URL || 'http://localhost:8000'}/api/v1/:path*`,
-      },
-    ]
-  },
-
-  async headers() {
-    return [
-      {
-        source: '/api/v1/:path*',
-        headers: [
-          { key: 'Access-Control-Allow-Origin', value: '*' },
-          { key: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' },
-          { key: 'Access-Control-Allow-Headers', value: 'Content-Type' },
-        ],
-      },
-    ]
-  },
+  // /api/v1/* is handled by app/api/v1/[...path]/route.ts, a server-side
+  // proxy that attaches the backend API key without exposing it to the
+  // browser. No rewrite/CORS config needed here — requests stay same-origin.
 }
 
 module.exports = nextConfig
