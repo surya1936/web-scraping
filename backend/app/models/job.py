@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, Enum as SQLEnum, Integer, JSON
+from sqlalchemy import Column, String, DateTime, Enum as SQLEnum, Integer, JSON, Boolean
 from sqlalchemy.dialects.postgresql import UUID
 from datetime import datetime
 import uuid
@@ -31,6 +31,10 @@ class Job(Base):
     error = Column(String(1024), nullable=True)
     retry_count = Column(Integer, default=0, nullable=False)
     scraped_data = Column(JSON, nullable=True)
+    client_name = Column(String(255), nullable=True, index=True)
+    callback_url = Column(String(2048), nullable=True)
+    callback_delivered = Column(Boolean, default=False, nullable=False)
+    callback_last_error = Column(String(512), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 

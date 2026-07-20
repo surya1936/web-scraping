@@ -1,5 +1,5 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from uuid import UUID
@@ -10,24 +10,50 @@ from app.models.job import Job, JobStatus
 from app.schemas.job import JobCreate, JobResponse, JobDetailResponse, JobResultResponse, JobListResponse
 from app.worker.tasks import scrape_url
 from app.services.markdown import MarkdownService
+from app.services.url_safety import validate_public_url, UnsafeUrlError
 from app.config import get_settings
+from app.api.deps import require_api_key
+from app.rate_limit import limiter
 
-router = APIRouter(prefix="/jobs", tags=["jobs"])
+router = APIRouter(prefix="/jobs", tags=["jobs"], dependencies=[Depends(require_api_key)])
 logger = logging.getLogger(__name__)
 settings = get_settings()
 markdown_service = MarkdownService()
 
 
+def _owned_job_query(db: Session, request: Request, job_id: str):
+    """Scope a job lookup to the calling client. client_name is None only
+    when auth is fully disabled (dev/no-clients-configured), in which case
+    every job is visible — matching the pre-multi-tenant behavior."""
+    query = db.query(Job).filter(Job.id == UUID(job_id))
+    client_name = getattr(request.state, "client_name", None)
+    if client_name is not None:
+        query = query.filter(Job.client_name == client_name)
+    return query
+
+
 @router.post("", response_model=JobResponse, status_code=201)
-def create_job(job_create: JobCreate, db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_CREATE_JOB)
+def create_job(request: Request, job_create: JobCreate, db: Session = Depends(get_db)):
     try:
-        job = Job(url=str(job_create.url))
+        validate_public_url(str(job_create.url))
+        if job_create.callback_url:
+            validate_public_url(str(job_create.callback_url))
+    except UnsafeUrlError as e:
+        raise HTTPException(status_code=400, detail=f"URL not allowed: {e}")
+
+    try:
+        job = Job(
+            url=str(job_create.url),
+            client_name=getattr(request.state, "client_name", None),
+            callback_url=str(job_create.callback_url) if job_create.callback_url else None,
+        )
         db.add(job)
         db.commit()
         db.refresh(job)
 
         scrape_url.delay(str(job.id), str(job_create.url))
-        logger.info(f"Created job {job.id} for URL: {job_create.url}")
+        logger.info(f"Created job {job.id} for URL: {job_create.url} (client={job.client_name})")
         return job
     except Exception as e:
         db.rollback()
@@ -37,13 +63,18 @@ def create_job(job_create: JobCreate, db: Session = Depends(get_db)):
 
 @router.get("", response_model=JobListResponse)
 def list_jobs(
+    request: Request,
     skip: int = Query(0, ge=0),
     limit: int = Query(10, ge=1, le=100),
     db: Session = Depends(get_db)
 ):
     try:
-        total = db.query(Job).count()
-        jobs = db.query(Job).order_by(Job.created_at.desc()).offset(skip).limit(limit).all()
+        query = db.query(Job)
+        client_name = getattr(request.state, "client_name", None)
+        if client_name is not None:
+            query = query.filter(Job.client_name == client_name)
+        total = query.count()
+        jobs = query.order_by(Job.created_at.desc()).offset(skip).limit(limit).all()
         return {"jobs": jobs, "total": total}
     except Exception as e:
         logger.error(f"Failed to list jobs: {str(e)}")
@@ -51,9 +82,9 @@ def list_jobs(
 
 
 @router.get("/{job_id}", response_model=JobDetailResponse)
-def get_job(job_id: str, db: Session = Depends(get_db)):
+def get_job(job_id: str, request: Request, db: Session = Depends(get_db)):
     try:
-        job = db.query(Job).filter(Job.id == UUID(job_id)).first()
+        job = _owned_job_query(db, request, job_id).first()
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
         return job
@@ -67,9 +98,9 @@ def get_job(job_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{job_id}/result", response_model=JobResultResponse)
-def get_job_result(job_id: str, db: Session = Depends(get_db)):
+def get_job_result(job_id: str, request: Request, db: Session = Depends(get_db)):
     try:
-        job = db.query(Job).filter(Job.id == UUID(job_id)).first()
+        job = _owned_job_query(db, request, job_id).first()
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
 
@@ -119,9 +150,9 @@ def get_job_result(job_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{job_id}/download")
-def download_result(job_id: str, db: Session = Depends(get_db)):
+def download_result(job_id: str, request: Request, db: Session = Depends(get_db)):
     try:
-        job = db.query(Job).filter(Job.id == UUID(job_id)).first()
+        job = _owned_job_query(db, request, job_id).first()
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
 

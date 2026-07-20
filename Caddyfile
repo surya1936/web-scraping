@@ -1,0 +1,33 @@
+{$DOMAIN} {
+	encode gzip
+
+	# Everything, including /api/v1/*, goes to the frontend. The frontend's
+	# own server-side route (app/api/v1/[...path]/route.ts) proxies API
+	# calls on to the backend over the internal Docker network, attaching
+	# its own client key there — never exposed to the browser.
+	reverse_proxy frontend:3000
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}
+
+# Direct API access for other products (server-to-server only — this is not
+# meant to be called from a browser, so it isn't in ALLOWED_ORIGINS). Each
+# caller authenticates with its own key from API_CLIENTS; see
+# API_INTEGRATION_GUIDE.md. Requires its own DNS A record pointed at this VPS.
+{$API_DOMAIN} {
+	encode gzip
+
+	reverse_proxy api:8000
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}

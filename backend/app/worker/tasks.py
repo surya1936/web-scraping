@@ -8,6 +8,7 @@ from app.database import SessionLocal
 from app.models.job import Job, JobStatus
 from app.services.scraper import ScraperService, ScraperException
 from app.services.markdown import MarkdownService
+from app.worker.webhook import deliver_webhook
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -39,6 +40,8 @@ class ScrapingTask(Task):
                 job.retry_count = settings.MAX_RETRIES
                 db.commit()
                 logger.error(f"Task permanently failed for job {job_id}: {str(exc)}")
+                if job.callback_url:
+                    deliver_webhook.delay(job_id)
         except Exception as db_exc:
             logger.error(f"Failed to update job status on failure: {db_exc}")
             db.rollback()
@@ -48,6 +51,13 @@ class ScrapingTask(Task):
     def on_success(self, retval, task_id, args, kwargs):
         job_id = args[0]
         logger.info(f"Task completed successfully for job {job_id}")
+        db = SessionLocal()
+        try:
+            job = db.query(Job).filter(Job.id == UUID(job_id)).first()
+            if job and job.callback_url:
+                deliver_webhook.delay(job_id)
+        finally:
+            db.close()
 
 
 @celery_app.task(base=ScrapingTask, bind=True)

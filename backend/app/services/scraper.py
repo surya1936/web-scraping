@@ -6,9 +6,13 @@ from datetime import datetime, timezone
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 from app.config import get_settings
+from app.services.url_safety import validate_public_url, UnsafeUrlError
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+
+MAX_REDIRECTS = 5
+MAX_CONTENT_BYTES = 10 * 1024 * 1024  # 10MB cap to bound worker memory per scrape
 
 
 class ScraperException(Exception):
@@ -20,6 +24,13 @@ class ScraperService:
         self.timeout = settings.SCRAPE_TIMEOUT
 
     async def scrape_url(self, url: str) -> Dict[str, Any]:
+        # Re-validate here (not just at job creation) to close the DNS-rebinding
+        # window between submission and the actual fetch.
+        try:
+            validate_public_url(url)
+        except UnsafeUrlError as e:
+            raise ScraperException(f"Refusing to scrape {url}: {e}")
+
         # Try fast path first (static pages)
         try:
             logger.info(f"Trying static scrape for {url}")
@@ -27,27 +38,52 @@ class ScraperService:
             if self._is_meaningful(result):
                 return result
             logger.info(f"Static scrape insufficient, falling back to Playwright for {url}")
+        except UnsafeUrlError:
+            raise
         except Exception as e:
             logger.warning(f"Static scrape failed for {url}: {e}, falling back to Playwright")
 
         # Fall back to Playwright for JS-rendered pages
         try:
             return await self._scrape_dynamic(url)
+        except UnsafeUrlError as e:
+            raise ScraperException(f"Refusing to scrape {url}: {e}")
         except Exception as e:
             logger.error(f"Playwright scrape failed for {url}: {e}")
             raise ScraperException(f"Failed to scrape {url}: {str(e)}")
 
     async def _scrape_static(self, url: str) -> Dict[str, Any]:
+        current_url = url
         async with httpx.AsyncClient(
             timeout=self.timeout,
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": "Mozilla/5.0 (compatible; ScraperBot/1.0)"}
         ) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            return self._parse_html(response.text, url)
+            for _ in range(MAX_REDIRECTS + 1):
+                validate_public_url(current_url)
+                response = await client.get(current_url)
+
+                if response.is_redirect:
+                    next_url = urljoin(current_url, response.headers.get("location", ""))
+                    if not next_url:
+                        response.raise_for_status()
+                    current_url = next_url
+                    continue
+
+                response.raise_for_status()
+
+                content_length = response.headers.get("content-length")
+                if content_length and int(content_length) > MAX_CONTENT_BYTES:
+                    raise ScraperException(f"Response too large ({content_length} bytes)")
+                if len(response.content) > MAX_CONTENT_BYTES:
+                    raise ScraperException("Response exceeded max content size")
+
+                return self._parse_html(response.text, current_url)
+
+            raise ScraperException(f"Too many redirects for {url}")
 
     async def _scrape_dynamic(self, url: str) -> Dict[str, Any]:
+        validate_public_url(url)
         async with async_playwright() as p:
             browser = await p.chromium.launch(
                 args=[
@@ -58,23 +94,40 @@ class ScraperService:
                 ]
             )
             try:
-                page = await browser.new_page()
+                context = await browser.new_context(accept_downloads=False)
+                page = await context.new_page()
+
                 await page.goto(
                     url,
                     wait_until="networkidle",
                     timeout=self.timeout * 1000
                 )
+                # Final check on wherever navigation/redirects actually landed
+                validate_public_url(page.url)
                 content = await page.content()
-                return self._parse_html(content, url)
+                return self._parse_html(content, page.url)
             finally:
                 await browser.close()
 
     def _is_meaningful(self, result: Dict[str, Any]) -> bool:
-        text = result.get("text", "")
+        text = (result.get("text") or "").strip()
+        lower = text.lower()
         js_hints = ["enable javascript", "javascript is required", "please enable js"]
-        if any(hint in text.lower() for hint in js_hints):
+        if any(hint in lower for hint in js_hints):
             return False
-        return len(text.strip()) > 200
+        if len(text) > 200:
+            return True
+        # Short but real pages (e.g. example.com): avoid Playwright unless truly empty or stub
+        if len(text) < 15:
+            return False
+        title = (result.get("title") or "").strip()
+        if title and title != "Untitled":
+            return True
+        if result.get("links"):
+            return True
+        if result.get("meta_tags"):
+            return True
+        return len(text) >= 50
 
     def _parse_html(self, html: str, base_url: str) -> Dict[str, Any]:
         soup = BeautifulSoup(html, "lxml")
